@@ -543,7 +543,14 @@ function createGradingJobs(deps) {
         warnings: [warning("failedDoc", { docId, msg: err.message })],
       };
     }
+    // The title carries the student's phone (`name_phone_class`): the
+    // preview's list of students who have not done the lesson shows it.
+    const read = await classifyDoc(lib, job, docId, data);
+    return { ...read, title: String(data.title || "") };
+  }
 
+  /** readForGrading once the doc is fetched: does it need grading? */
+  async function classifyDoc(lib, job, docId, data) {
     const tab = findLessonTab(lib, job, data);
     if (!tab || !tab.documentTab) {
       return {
@@ -1269,7 +1276,28 @@ function createGradingJobs(deps) {
    *   nothing answered yet; other = cannot be graded (unreadable doc, lesson
    *   missing, table layout) — the run says why in its warnings.
    */
-  async function countSubmissions({
+  async function countSubmissions(args) {
+    return summarizeReads(await readSubmissions(args));
+  }
+
+  /** countSubmissions' numbers from the docs readSubmissions read. */
+  function summarizeReads(docs) {
+    const pending = docs.filter((d) => d.status === "pending").length;
+    const alreadyGraded = docs.filter(
+      (d) => d.reason === "alreadyGraded" || d.reason === "oldFeedback",
+    ).length;
+    const notDone = docs.filter((d) => d.reason === "noAnswers").length;
+    return {
+      total: docs.length,
+      pending,
+      alreadyGraded,
+      notDone,
+      other: docs.length - pending - alreadyGraded - notDone,
+    };
+  }
+
+  /** Every doc countSubmissions counts, read as readForGrading reads it. */
+  async function readSubmissions({
     classId,
     lessonId,
     email,
@@ -1284,9 +1312,7 @@ function createGradingJobs(deps) {
     if (!lessonSnap.exists) throw new JobError(404, "lesson_not_found");
 
     const ids = await resolveDocIds(String(classId), docIds);
-    if (!ids.length) {
-      return { total: 0, pending: 0, alreadyGraded: 0, notDone: 0, other: 0 };
-    }
+    if (!ids.length) return [];
 
     const lib = await loadDocLib();
     const access = await tokens.getDocsAccessToken(
@@ -1299,21 +1325,34 @@ function createGradingJobs(deps) {
       gradingProfile: await gradingProfileOfClass(classSnap.data()),
       createdByEmail: String(email).toLowerCase(),
     };
-    const docs = await mapLimit(ids, READ_CONCURRENCY, (docId) =>
+    return mapLimit(ids, READ_CONCURRENCY, (docId) =>
       readForGrading(lib, reading, docId, access),
     );
-    const pending = docs.filter((d) => d.status === "pending").length;
-    const alreadyGraded = docs.filter(
-      (d) => d.reason === "alreadyGraded" || d.reason === "oldFeedback",
-    ).length;
-    const notDone = docs.filter((d) => d.reason === "noAnswers").length;
-    return {
-      total: ids.length,
-      pending,
-      alreadyGraded,
-      notDone,
-      other: ids.length - pending - alreadyGraded - notDone,
-    };
+  }
+
+  /**
+   * The students whose doc has nothing answered in the lesson (countSubmissions'
+   * notDone), for the teacher to remind: the class's student name of each doc
+   * (none for a pasted doc of another class), the doc's title (which carries
+   * the phone) and its id, in the order the docs were read.
+   */
+  async function listNotDone(classId, docs) {
+    const notDone = docs.filter((d) => d.reason === "noAnswers");
+    if (!notDone.length) return [];
+    const snap = await db
+      .collection("students")
+      .where("classId", "==", String(classId))
+      .get();
+    const nameOfDoc = new Map();
+    snap.forEach((doc) => {
+      const id = extractDocId(doc.data().ggDocLink);
+      if (id && !nameOfDoc.has(id)) nameOfDoc.set(id, doc.data().name || "");
+    });
+    return notDone.map((d) => ({
+      docId: d.docId,
+      studentName: nameOfDoc.get(d.docId) || "",
+      title: d.title || "",
+    }));
   }
 
   /**
@@ -2022,7 +2061,8 @@ function createGradingJobs(deps) {
    * Google grant; nothing is written.
    *
    * @returns {Promise<{total, pending, alreadyGraded, notDone, other,
-   *   unitPriceVnd: number, needVnd: number}>}
+   *   notDoneDocs: {docId, studentName, title}[], unitPriceVnd: number,
+   *   needVnd: number}>} notDoneDocs = listNotDone, who to remind.
    */
   async function previewJob({ email, authKind, classId, lessonId, docIds }) {
     classId = String(classId || "");
@@ -2039,15 +2079,17 @@ function createGradingJobs(deps) {
     if (!(await resolvePayer(email, classId))) {
       throw new JobError(403, "payer_not_found");
     }
-    const count = await countSubmissions({
+    const docs = await readSubmissions({
       classId,
       lessonId,
       email,
       authKind,
       docIds,
     });
+    const count = summarizeReads(docs);
     return {
       ...count,
+      notDoneDocs: await listNotDone(classId, docs),
       unitPriceVnd: PRICE_MANUAL_VND,
       needVnd: count.pending * PRICE_MANUAL_VND,
     };

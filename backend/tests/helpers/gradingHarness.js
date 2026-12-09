@@ -294,6 +294,8 @@ function createFakeDocs(tabsByDocId) {
         };
       }
       return {
+        // Teachers name docs `name_phone_class`.
+        title: `${docId}_0912345678_A1`,
         revisionId: `r${doc.rev}`,
         tabs: [JSON.parse(JSON.stringify(doc.tab))],
       };

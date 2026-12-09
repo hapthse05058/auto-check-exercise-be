@@ -677,6 +677,13 @@ describe("previewJob: what grading by hand would grade and charge now", () => {
       alreadyGraded: 1,
       notDone: 1,
       other: 1,
+      notDoneDocs: [
+        {
+          docId: "docEmpty",
+          studentName: "HS 4",
+          title: "docEmpty_0912345678_A1",
+        },
+      ],
       unitPriceVnd: 800,
       needVnd: 1600,
     });
@@ -711,6 +718,32 @@ describe("previewJob: what grading by hand would grade and charge now", () => {
     assert.equal(preview.total, 2);
     assert.equal(preview.pending, 1);
     assert.equal(preview.alreadyGraded, 1);
+  });
+
+  it("lists who has not done the lesson, named from the class even when pasted", async () => {
+    const h = createHarness({ tabs: classOfFive() });
+    const preview = await h.jobs.previewJob({
+      email: "teacher@x.com",
+      authKind: "google",
+      classId: "c1",
+      lessonId: "l10",
+      docIds: ["docEmpty", "docA"],
+    });
+    assert.deepEqual(
+      preview.notDoneDocs.map((d) => [d.docId, d.studentName]),
+      [["docEmpty", "HS 4"]],
+    );
+  });
+
+  it("an empty list when everyone did it", async () => {
+    const h = createHarness({ tabs: classOfFour() });
+    const preview = await h.jobs.previewJob({
+      email: "teacher@x.com",
+      authKind: "google",
+      classId: "c1",
+      lessonId: "l10",
+    });
+    assert.deepEqual(preview.notDoneDocs, []);
   });
 
   it("same rights as grading: someone with no payer is refused", async () => {
